@@ -138,6 +138,32 @@ func TestReconcileCreatesUpToTemplateMaximum(t *testing.T) {
 	}
 }
 
+func TestReconcileCountsBusyManagedPodsAgainstMaxConcurrent(t *testing.T) {
+	api := &fakeAPI{
+		waiting: []giteaapi.Job{{ID: 2, Labels: []string{"self-hosted", "ubuntu-latest"}}},
+		running: []giteaapi.Job{
+			{ID: 1, RunnerID: 9},
+			// A job on a user-registered runner outside our Pods.
+			{ID: 3, RunnerID: 99},
+		},
+	}
+	reg := &fakeRegistrar{}
+	pods := &fakePods{pods: []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "busy", CreationTimestamp: metav1.NewTime(time.Unix(1_700_000_000, 0)), Labels: map[string]string{
+			executor.TemplateLabel: "standard", executor.RunnerIDLabel: "9",
+		}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}}}
+	c := newTestController(api, reg, pods)
+	c.cfg.Templates[0].MaxConcurrent = 4
+	if err := c.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(pods.started) != 1 {
+		t.Fatalf("started %d runners, want 1 (queued + managed busy = 2, active = 1)", len(pods.started))
+	}
+}
+
 func TestReconcilePassesKanikoToEveryRunner(t *testing.T) {
 	api := &fakeAPI{waiting: []giteaapi.Job{{ID: 1, Labels: []string{"self-hosted", "ubuntu-latest"}}}}
 	reg := &fakeRegistrar{}
@@ -190,7 +216,10 @@ func TestReconcileDeletesIdleRunner(t *testing.T) {
 
 func TestReconcileKeepsAssignedRunnerAndDoesNotOverCreate(t *testing.T) {
 	api := &fakeAPI{
-		waiting: []giteaapi.Job{{ID: 1, Labels: []string{"self-hosted", "ubuntu-latest"}}},
+		waiting: []giteaapi.Job{
+			{ID: 2, Labels: []string{"self-hosted", "ubuntu-latest"}},
+			{ID: 3, Labels: []string{"self-hosted", "ubuntu-latest"}},
+		},
 		running: []giteaapi.Job{{ID: 1, RunnerID: 9}},
 	}
 	reg := &fakeRegistrar{}
@@ -203,8 +232,10 @@ func TestReconcileKeepsAssignedRunnerAndDoesNotOverCreate(t *testing.T) {
 	if err := newTestController(api, reg, pods).reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(pods.deleted) != 0 || len(pods.started) != 0 {
-		t.Fatalf("deleted=%v started=%v", pods.deleted, pods.started)
+	// One busy Pod + two queued jobs, capped at maxConcurrent=2: fill the one
+	// remaining slot, do not exceed the template limit.
+	if len(pods.deleted) != 0 || len(pods.started) != 1 {
+		t.Fatalf("deleted=%v started=%d", pods.deleted, len(pods.started))
 	}
 }
 

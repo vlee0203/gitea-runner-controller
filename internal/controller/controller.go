@@ -96,6 +96,7 @@ func (c *Controller) reconcile(ctx context.Context) error {
 	}
 
 	active := map[string]int{}
+	runnerTemplate := map[int64]string{}
 	for i := range pods {
 		p := &pods[i]
 		if p.DeletionTimestamp != nil {
@@ -126,6 +127,18 @@ func (c *Controller) reconcile(ctx context.Context) error {
 			continue
 		}
 		active[template]++
+		runnerTemplate[runnerID] = template
+	}
+
+	// busy counts jobs already occupying one of our Pods. Only runners that
+	// belong to our managed Pods count; Gitea also reports jobs running on
+	// runners registered by users, and those must not consume or inflate our
+	// template capacity.
+	busy := map[string]int{}
+	for _, job := range running {
+		if template, ok := runnerTemplate[job.RunnerID]; ok {
+			busy[template]++
+		}
 	}
 
 	desired := map[string]int{}
@@ -136,6 +149,9 @@ func (c *Controller) reconcile(ctx context.Context) error {
 			continue
 		}
 		desired[t.Name]++
+	}
+	for template, n := range busy {
+		desired[template] += n
 	}
 
 	created := 0
